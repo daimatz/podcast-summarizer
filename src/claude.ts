@@ -8,7 +8,7 @@ const agent = new Agent({
 });
 
 const CLAUDE_BASE_URL = 'https://api.anthropic.com/v1';
-const CLAUDE_MODEL = 'claude-sonnet-4-5-20250929';
+const CLAUDE_MODEL = 'claude-sonnet-5-5';
 
 interface ClaudeResponse {
   id: string;
