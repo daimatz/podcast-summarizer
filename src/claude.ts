@@ -10,10 +10,41 @@ const agent = new Agent({
 const CLAUDE_BASE_URL = 'https://api.anthropic.com/v1';
 const CLAUDE_MODEL = 'claude-sonnet-5-5';
 
+interface ClaudeContentBlock {
+  // 'text' のほか、'thinking' や 'fallback' などのブロックが含まれうる
+  type: string;
+  text?: string;
+}
+
 interface ClaudeResponse {
   id: string;
-  content: Array<{ type: 'text'; text: string }>;
+  model: string;
+  content: ClaudeContentBlock[];
+  stop_reason: string | null;
+  stop_details?: { category?: string | null; explanation?: string | null } | null;
   usage: { input_tokens: number; output_tokens: number };
+}
+
+function extractText(data: ClaudeResponse): string {
+  if (data.stop_reason === 'refusal') {
+    throw new Error(`Claude declined the request (category: ${data.stop_details?.category ?? 'unknown'})`);
+  }
+
+  // レスポンス先頭が text とは限らない（thinking ブロック等が先に来る）ため、type で text ブロックだけを集める
+  const text = data.content
+    .filter((block) => block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text as string)
+    .join('');
+
+  if (!text) {
+    throw new Error(`Claude response contained no text (stop_reason: ${data.stop_reason}, blocks: ${data.content.map((b) => b.type).join(',') || 'none'})`);
+  }
+
+  if (data.stop_reason === 'max_tokens') {
+    console.log(`Warning: Claude response hit max_tokens (${data.usage.output_tokens} output tokens); output may be truncated`);
+  }
+
+  return text;
 }
 
 interface Section {
@@ -46,11 +77,18 @@ async function callClaude(systemPrompt: string, userMessage: string, maxTokens: 
         headers: {
           'x-api-key': apiKey,
           'anthropic-version': '2023-06-01',
+          'anthropic-beta': 'server-side-fallback-2026-07-01',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           model: CLAUDE_MODEL,
           max_tokens: maxTokens,
+          // Sonnet 5.5 は thinking を省略すると adaptive thinking が有効になり、
+          // thinking トークンが max_tokens を消費する。整形・要約・翻訳では不要なので無効化する
+          // （Sonnet 5.5 では {type: 'disabled'} は 400 になるため between_tools を使う）
+          thinking: { type: 'between_tools' },
+          // ポリシー判定で拒否された場合、サーバー側で別モデルにフォールバックさせる
+          fallbacks: 'default',
           system: systemPrompt,
           messages: [{ role: 'user', content: userMessage }],
         }),
@@ -62,7 +100,7 @@ async function callClaude(systemPrompt: string, userMessage: string, maxTokens: 
 
       if (response.ok) {
         const data = (await response.json()) as ClaudeResponse;
-        return data.content[0].text;
+        return extractText(data);
       }
 
       if (response.status >= 400 && response.status < 500 && response.status !== 429) {
