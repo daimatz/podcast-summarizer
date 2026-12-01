@@ -158,6 +158,16 @@ async function main(): Promise<void> {
   } else {
     console.log('\nNo new episodes processed');
   }
+
+  const failedCount = allTasks.length - processed.length;
+  if (failedCount > 0) {
+    console.log(`\n${failedCount}/${allTasks.length} episode(s) failed`);
+  }
+  if (processed.length === 0) {
+    // 全件失敗はAPIキー・クレジット・API仕様変更などの共通障害の可能性が高いので、ジョブを失敗させて気付けるようにする
+    console.error('All episodes failed to process');
+    process.exitCode = 1;
+  }
 }
 
 main().catch((e) => {
