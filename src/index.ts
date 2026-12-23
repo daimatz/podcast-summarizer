@@ -1,8 +1,9 @@
 import { getConfig, getLastChecked, setLastChecked } from './config.js';
 import { getEpisodesByFeedId, type Episode } from './podcastIndex.js';
 import { transcribeWithRetry } from './lemonfox.js';
-import { formatTranscript, summarize400, summarize2000, translateToJapanese } from './claude.js';
+import { assertOpenAIAvailable, OpenAIUnavailableError, formatTranscript, summarize400, summarize2000, translateToJapanese } from './openai.js';
 import { createEpisodeMarkdown, type CreatedMarkdown, type TranslatedContent } from './markdown.js';
+import { buildEpisodeListHtml } from './email.js';
 import pLimit from 'p-limit';
 
 interface ProcessedEpisode {
@@ -100,17 +101,28 @@ async function main(): Promise<void> {
     return;
   }
 
+  await assertOpenAIAvailable();
+
   console.log(`\nProcessing ${allTasks.length} episode(s) with concurrency limit of 5...`);
 
   // 5並列で処理
+  // 途中で OpenAI API が使えなくなったら、残りのエピソードは文字起こしせずに打ち切る
+  let openaiUnavailable = false;
   const limit = pLimit(5);
   const results = await Promise.all(
     allTasks.map((task) =>
       limit(async (): Promise<ProcessedEpisode | null> => {
+        if (openaiUnavailable) {
+          console.log(`Skip (OpenAI API unavailable): ${task.episode.title}`);
+          return null;
+        }
         try {
           const markdown = await processEpisode(task.episode, task.podcastName, task.language);
           return { episode: task.episode, markdown, podcastName: task.podcastName, podcastIndexId: task.podcastIndexId };
         } catch (e) {
+          if (e instanceof OpenAIUnavailableError) {
+            openaiUnavailable = true;
+          }
           console.error(`Error processing episode ${task.episode.title}:`, e);
           return null;
         }
@@ -143,16 +155,7 @@ async function main(): Promise<void> {
     const githubOutput = process.env.GITHUB_OUTPUT;
     if (githubOutput) {
       const fs = await import('fs');
-      const episodeItems = processed
-        .map((p) => {
-          const url = `https://github.com/${process.env.GITHUB_REPOSITORY}/blob/main/${encodeURI(p.markdown.relativePath)}`;
-          return `<div style="margin-bottom:24px;padding:16px;border:1px solid #e0e0e0;border-radius:8px;background:#fafafa;">
-  <h4 style="margin:0 0 8px 0;"><a href="${url}" style="color:#1a73e8;text-decoration:none;">${p.markdown.title}</a></h4>
-  <p style="margin:0;color:#333;font-size:14px;line-height:1.6;">${p.markdown.summary400}</p>
-</div>`;
-        })
-        .join('\n');
-      const episodeList = episodeItems;
+      const episodeList = buildEpisodeListHtml(processed.map((p) => p.markdown));
       fs.appendFileSync(githubOutput, `episodes<<EOF\n${episodeList}\nEOF\n`);
     }
   } else {

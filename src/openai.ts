@@ -7,41 +7,47 @@ const agent = new Agent({
   connectTimeout: 60000,  // 1分
 });
 
-const CLAUDE_BASE_URL = 'https://api.anthropic.com/v1';
-const CLAUDE_MODEL = 'claude-sonnet-5-5';
+const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+const OPENAI_MODEL = 'gpt-6-luna';
 
-interface ClaudeContentBlock {
-  // 'text' のほか、'thinking' や 'fallback' などのブロックが含まれうる
+interface OpenAIOutputItem {
+  // 'message' のほか、'reasoning' などの項目が含まれうる
   type: string;
-  text?: string;
+  content?: Array<{ type: string; text?: string; refusal?: string }>;
 }
 
-interface ClaudeResponse {
-  id: string;
-  model: string;
-  content: ClaudeContentBlock[];
-  stop_reason: string | null;
-  stop_details?: { category?: string | null; explanation?: string | null } | null;
-  usage: { input_tokens: number; output_tokens: number };
+interface OpenAIResponse {
+  status: string;
+  output: OpenAIOutputItem[];
+  incomplete_details?: { reason?: string } | null;
+  error?: { code: string; message: string } | null;
+  usage?: { input_tokens: number; output_tokens: number } | null;
 }
 
-function extractText(data: ClaudeResponse): string {
-  if (data.stop_reason === 'refusal') {
-    throw new Error(`Claude declined the request (category: ${data.stop_details?.category ?? 'unknown'})`);
+function extractText(data: OpenAIResponse): string {
+  if (data.status === 'failed') {
+    throw new Error(`OpenAI response failed: ${data.error?.code ?? 'unknown'} - ${data.error?.message ?? ''}`);
   }
 
-  // レスポンス先頭が text とは限らない（thinking ブロック等が先に来る）ため、type で text ブロックだけを集める
-  const text = data.content
-    .filter((block) => block.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text as string)
+  const contents = data.output.filter((item) => item.type === 'message').flatMap((item) => item.content ?? []);
+
+  const refusal = contents.find((c) => c.type === 'refusal');
+  if (refusal) {
+    throw new Error(`OpenAI declined the request: ${refusal.refusal ?? ''}`);
+  }
+
+  const reason = data.incomplete_details?.reason;
+  const text = contents
+    .filter((c) => c.type === 'output_text')
+    .map((c) => c.text ?? '')
     .join('');
 
   if (!text) {
-    throw new Error(`Claude response contained no text (stop_reason: ${data.stop_reason}, blocks: ${data.content.map((b) => b.type).join(',') || 'none'})`);
+    throw new Error(`OpenAI response contained no text (status: ${data.status}, reason: ${reason ?? 'none'})`);
   }
 
-  if (data.stop_reason === 'max_tokens') {
-    console.log(`Warning: Claude response hit max_tokens (${data.usage.output_tokens} output tokens); output may be truncated`);
+  if (data.status === 'incomplete') {
+    console.log(`Warning: OpenAI response is incomplete (${reason ?? 'unknown'}, ${data.usage?.output_tokens ?? '?'} output tokens); output may be truncated`);
   }
 
   return text;
@@ -57,75 +63,111 @@ export interface FormattedTranscript {
   fullText: string;
 }
 
+// 残高不足・認証エラーなど、どのエピソードでも失敗し、リトライしても直らないエラー
+export class OpenAIUnavailableError extends Error {}
+
+function isUnavailableResponse(status: number, body: string): boolean {
+  // 残高不足や利用上限は、一時的なレート制限と同じ 429 で返るため、本文の type / code で区別する
+  // 404 はモデルが存在しないか、利用権限がない場合に返る
+  return [401, 403, 404].includes(status) || (status === 429 && /insufficient_quota|credit_balance_exhausted|spend_limit_exceeded/.test(body));
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function callClaude(systemPrompt: string, userMessage: string, maxTokens: number = 4096): Promise<string> {
-  const apiKey = getEnv('CLAUDE_KEY');
+interface JsonSchemaFormat {
+  type: 'json_schema';
+  name: string;
+  strict: boolean;
+  schema: Record<string, unknown>;
+}
 
-  const maxRetries = 3;
+async function callOpenAI(systemPrompt: string, userMessage: string, maxTokens: number = 4096, format?: JsonSchemaFormat): Promise<string> {
+  const apiKey = getEnv('OPENAI_KEY');
+
+  // レート制限は 1 分単位なので、待ち時間の合計が 1 分を超えるようにする（2+4+8+16+32 秒）
+  const maxAttempts = 6;
   let lastError: Error | null = null;
 
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 900000); // 15分タイムアウト
-
-      const response = await undiciFetch(`${CLAUDE_BASE_URL}/messages`, {
+      const response = await undiciFetch(`${OPENAI_BASE_URL}/responses`, {
         method: 'POST',
         headers: {
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-          'anthropic-beta': 'server-side-fallback-2026-07-01',
+          Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: CLAUDE_MODEL,
-          max_tokens: maxTokens,
-          // Sonnet 5.5 は thinking を省略すると adaptive thinking が有効になり、
-          // thinking トークンが max_tokens を消費する。整形・要約・翻訳では不要なので無効化する
-          // （Sonnet 5.5 では {type: 'disabled'} は 400 になるため between_tools を使う）
-          thinking: { type: 'between_tools' },
-          // ポリシー判定で拒否された場合、サーバー側で別モデルにフォールバックさせる
-          fallbacks: 'default',
-          system: systemPrompt,
-          messages: [{ role: 'user', content: userMessage }],
+          model: OPENAI_MODEL,
+          max_output_tokens: maxTokens,
+          // 省略すると medium になり、推論トークンが課金され max_output_tokens も消費する。整形・要約・翻訳では不要
+          reasoning: { effort: 'none' },
+          store: false,
+          instructions: systemPrompt,
+          input: userMessage,
+          ...(format ? { text: { format } } : {}),
         }),
-        signal: controller.signal,
+        signal: AbortSignal.timeout(900000), // 15分タイムアウト
         dispatcher: agent,
       });
 
-      clearTimeout(timeoutId);
-
       if (response.ok) {
-        const data = (await response.json()) as ClaudeResponse;
-        return extractText(data);
+        return extractText((await response.json()) as OpenAIResponse);
       }
 
-      if (response.status >= 400 && response.status < 500 && response.status !== 429) {
-        throw new Error(`Claude API error: ${response.status} - ${await response.text()}`);
-      }
-
-      lastError = new Error(`Claude API error: ${response.status} - ${await response.text()}`);
-      console.log(`Claude API attempt ${attempt} failed: ${lastError.message}`);
+      const body = await response.text();
+      const message = `OpenAI API error: ${response.status} - ${body}`;
+      throw isUnavailableResponse(response.status, body) ? new OpenAIUnavailableError(message) : new Error(message);
     } catch (e) {
+      if (e instanceof OpenAIUnavailableError) {
+        throw e;
+      }
       lastError = e as Error;
-      console.log(`Claude API attempt ${attempt} failed: ${lastError.message}`);
-      if ((e as any).cause) {
-        console.log(`Error cause:`, (e as any).cause);
+      console.log(`OpenAI API attempt ${attempt} failed: ${lastError.message}`);
+      if (lastError.cause) {
+        console.log(`Error cause:`, lastError.cause);
       }
     }
 
-    if (attempt < maxRetries) {
+    if (attempt < maxAttempts) {
       const waitTime = Math.pow(2, attempt) * 1000;
       console.log(`Waiting ${waitTime}ms before retry...`);
       await sleep(waitTime);
     }
   }
 
-  throw lastError || new Error('Claude API call failed after all retries');
+  throw lastError || new Error('OpenAI API call failed after all retries');
 }
+
+// 文字起こし（Lemonfox）は有料なので、始める前に OpenAI API が使えることを最小のリクエストで確認する
+export async function assertOpenAIAvailable(): Promise<void> {
+  console.log('Checking OpenAI API availability...');
+  await callOpenAI('Reply with "OK" only.', 'OK', 256);
+}
+
+// 整形結果が必ず JSON として読めるように、出力形式を API 側で強制する
+const SECTIONS_FORMAT: JsonSchemaFormat = {
+  type: 'json_schema',
+  name: 'formatted_transcript',
+  strict: true,
+  schema: {
+    type: 'object',
+    properties: {
+      sections: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { title: { type: 'string' }, content: { type: 'string' } },
+          required: ['title', 'content'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['sections'],
+    additionalProperties: false,
+  },
+};
 
 const FORMAT_CHUNK_THRESHOLD = 12000;
 
@@ -254,7 +296,7 @@ export async function formatTranscript(rawText: string, language: string = 'ja')
 
   if (chunks.length === 1) {
     console.log(`Processing as single chunk (${rawText.length} chars)`);
-    const result = await callClaude(buildFormatSystemPrompt('', language), rawText, 16384);
+    const result = await callOpenAI(buildFormatSystemPrompt('', language), rawText, 16384, SECTIONS_FORMAT);
     const parsed = parseFormatResult(result);
     const fullText = parsed.sections.map((s) => `## ${s.title}\n\n${emphasizeSpeakers(s.content)}`).join('\n\n---\n\n');
     return { sections: parsed.sections, fullText };
@@ -269,7 +311,7 @@ export async function formatTranscript(rawText: string, language: string = 'ja')
   const results = await Promise.all(
     chunks.map((chunk, i) => {
       const partInfo = partInfoTemplate(i + 1, chunks.length);
-      return callClaude(buildFormatSystemPrompt(partInfo, language), chunk, 16384);
+      return callOpenAI(buildFormatSystemPrompt(partInfo, language), chunk, 16384, SECTIONS_FORMAT);
     })
   );
 
@@ -310,7 +352,7 @@ Rules:
     ? `以下のPodcastの内容を要約してください:\n\n${text}`
     : `Please summarize the following podcast content:\n\n${text}`;
 
-  return callClaude(systemPrompt, userMessage, Math.ceil(maxChars * 1.5));
+  return callOpenAI(systemPrompt, userMessage, Math.ceil(maxChars * 1.5));
 }
 
 export async function summarize400(text: string, language: string = 'ja'): Promise<string> {
@@ -338,7 +380,7 @@ export async function translateToJapanese(text: string, sourceLanguage: string):
   // テキストが長い場合は分割して処理
   const CHUNK_SIZE = 10000;
   if (text.length <= CHUNK_SIZE) {
-    return callClaude(systemPrompt, text, 16384);
+    return callOpenAI(systemPrompt, text, 16384);
   }
 
   // 長いテキストはチャンクに分割
@@ -348,7 +390,7 @@ export async function translateToJapanese(text: string, sourceLanguage: string):
   const translatedChunks = await Promise.all(
     chunks.map((chunk, i) => {
       console.log(`Translating chunk ${i + 1}/${chunks.length}...`);
-      return callClaude(systemPrompt, chunk, 16384);
+      return callOpenAI(systemPrompt, chunk, 16384);
     })
   );
 

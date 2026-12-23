@@ -1,6 +1,6 @@
 # Podcast Summarizer
 
-GitHub Actions で動作する Podcast 要約ツール。新しいエピソードを自動でチェックし、音声を文字起こしして Claude で要約を生成します。
+GitHub Actions で動作する Podcast 要約ツール。新しいエピソードを自動でチェックし、音声を文字起こしして GPT-6 Luna で要約を生成します。
 
 ## 技術スタック
 
@@ -8,7 +8,7 @@ GitHub Actions で動作する Podcast 要約ツール。新しいエピソー�
 - **実行環境**: GitHub Actions
 - **Podcast検索**: Podcast Index API
 - **音声認識**: Lemonfox.ai API
-- **要約生成**: Claude API (Anthropic)
+- **要約生成**: GPT-6 Luna (OpenAI)
 - **出力**: Markdown (リポジトリに保存)
 - **通知**: Email (Gmail)
 
@@ -62,7 +62,7 @@ git commit
 | `PI_API_KEY` | Podcast Index API キー |
 | `PI_API_SECRET` | Podcast Index API シークレット |
 | `LEMONFOX_KEY` | Lemonfox.ai API キー |
-| `CLAUDE_KEY` | Claude API キー |
+| `OPENAI_KEY` | OpenAI API キー |
 | `EMAIL_USER` | Gmail アドレス（通知用） |
 | `EMAIL_PASS` | Gmail アプリパスワード |
 | `NOTIFICATION_EMAIL` | 通知先メールアドレス |
@@ -124,7 +124,7 @@ Actions タブ → Podcast Summarizer → Run workflow
 export PI_API_KEY=...
 export PI_API_SECRET=...
 export LEMONFOX_KEY=...
-export CLAUDE_KEY=...
+export OPENAI_KEY=...
 npm run dev
 ```
 
@@ -152,7 +152,8 @@ podcast-summarizer/
 │   ├── config.ts             # 設定管理
 │   ├── podcastIndex.ts       # Podcast Index API
 │   ├── lemonfox.ts           # 音声文字起こし
-│   ├── claude.ts             # Claude API（整形・要約）
+│   ├── email.ts              # 通知メール本文
+│   ├── openai.ts             # OpenAI API（整形・要約）
 │   └── markdown.ts           # Markdown 生成
 ├── config/
 │   └── podcast-index.yaml    # 購読 Podcast リスト
