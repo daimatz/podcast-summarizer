@@ -38,7 +38,7 @@ jobs:
           PI_API_KEY: ${{ secrets.PI_API_KEY }}
           PI_API_SECRET: ${{ secrets.PI_API_SECRET }}
           LEMONFOX_KEY: ${{ secrets.LEMONFOX_KEY }}
-          CLAUDE_KEY: ${{ secrets.CLAUDE_KEY }}
+          OPENAI_KEY: ${{ secrets.OPENAI_KEY }}
           PODCAST_INDEX_ID: ${{ inputs.id }}
           LAST_N: ${{ inputs.last }}
         run: npm run import

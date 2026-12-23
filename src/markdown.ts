@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Episode } from './podcastIndex.js';
-import type { FormattedTranscript } from './claude.js';
+import type { FormattedTranscript } from './openai.js';
 
 function cleanUrl(url: string): string {
   try {
