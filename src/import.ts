@@ -44,8 +44,9 @@ async function processEpisode(episode: Episode, podcastName: string, sourceLangu
   console.log(`Transcription complete: ${rawTranscript.length} characters`);
 
   console.log('Formatting transcript...');
-  const formatted = await formatTranscript(rawTranscript, sourceLanguage);
-  console.log(`Formatting complete: ${formatted.sections.length} sections`);
+  const formatted = await formatTranscript(rawTranscript, { podcastName, title: episode.title }, sourceLanguage);
+  // 整形で発言が省略されていないか、ログで確認できるようにする
+  console.log(`Formatting complete: ${formatted.sections.length} sections, ${rawTranscript.length} -> ${formatted.fullText.length} characters`);
 
   console.log('Generating summaries...');
   const summary400Text = await summarize400(formatted.fullText, sourceLanguage);
