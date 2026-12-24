@@ -186,10 +186,22 @@ function findSentenceBoundary(text: string, targetPosition: number): number {
   return targetPosition;
 }
 
-function buildFormatSystemPrompt(partInfo: string = '', language: string = 'ja'): string {
+export interface EpisodeContext {
+  podcastName: string;
+  title: string;
+}
+
+function buildFormatSystemPrompt(context: EpisodeContext, partInfo: string = '', language: string = 'ja'): string {
   if (language === 'ja') {
     return `あなたはPodcastの文字起こしを整形するアシスタントです。
 ${partInfo}
+番組名: ${context.podcastName}
+エピソード名: ${context.title}
+
+最も重要なルール: これは要約ではなく、全文の書き起こしです。
+- すべての発言を、元の順序のまま残してください。発言、具体例、数字、エピソードを省略したり、短くまとめたり、言い換えたりしないでください
+- 削ってよいのは、「えー」「あの」などのフィラー、言い直し、意味のない繰り返しだけです
+
 以下のタスクを実行してください:
 
 1. **話者分離**: 発言者を識別し、各発言の前に話者ラベルを付けてください
@@ -210,6 +222,11 @@ ${partInfo}
    - 長い文は適切に区切り、読点を入れる
    - 段落の区切りで改行を追加
 
+4. **固有名詞の修正**: 音声認識の誤りを直してください
+   - 番組名・エピソード名にある人名、会社名、用語が、似た音の別の表記になっている場合は、番組名・エピソード名の表記に直す
+   - 同じものを指す表記は統一する
+   - 確信が持てない場合は、元の表記のまま残す
+
 以下のJSON形式で出力してください（他の文章は不要）:
 {
   "sections": [
@@ -224,6 +241,13 @@ ${partInfo}
   // 英語などその他の言語
   return `You are an assistant that formats podcast transcriptions.
 ${partInfo}
+Podcast: ${context.podcastName}
+Episode: ${context.title}
+
+Most important rule: this is a full transcript, not a summary.
+- Keep every statement in its original order. Do not omit, condense, or paraphrase statements, examples, numbers, or anecdotes
+- You may remove only filler words (such as "um" and "uh"), false starts, and meaningless repetition
+
 Please perform the following tasks:
 
 1. **Speaker Separation**: Identify speakers and add speaker labels before each statement
@@ -242,6 +266,11 @@ Please perform the following tasks:
    - Add appropriate punctuation
    - Break long sentences appropriately
    - Add line breaks at paragraph breaks
+
+4. **Proper Noun Correction**: Fix speech recognition errors
+   - If a person, company, or term in the podcast or episode name appears as a similar-sounding variant, use the spelling in the podcast or episode name
+   - Use one consistent spelling for the same thing
+   - If you are not sure, keep the original wording
 
 Output in the following JSON format only (no additional text):
 {
@@ -291,12 +320,12 @@ function splitTextIntoChunks(text: string): string[] {
   return chunks;
 }
 
-export async function formatTranscript(rawText: string, language: string = 'ja'): Promise<FormattedTranscript> {
+export async function formatTranscript(rawText: string, context: EpisodeContext, language: string = 'ja'): Promise<FormattedTranscript> {
   const chunks = splitTextIntoChunks(rawText);
 
   if (chunks.length === 1) {
     console.log(`Processing as single chunk (${rawText.length} chars)`);
-    const result = await callOpenAI(buildFormatSystemPrompt('', language), rawText, 16384, SECTIONS_FORMAT);
+    const result = await callOpenAI(buildFormatSystemPrompt(context, '', language), rawText, 16384, SECTIONS_FORMAT);
     const parsed = parseFormatResult(result);
     const fullText = parsed.sections.map((s) => `## ${s.title}\n\n${emphasizeSpeakers(s.content)}`).join('\n\n---\n\n');
     return { sections: parsed.sections, fullText };
@@ -311,7 +340,7 @@ export async function formatTranscript(rawText: string, language: string = 'ja')
   const results = await Promise.all(
     chunks.map((chunk, i) => {
       const partInfo = partInfoTemplate(i + 1, chunks.length);
-      return callOpenAI(buildFormatSystemPrompt(partInfo, language), chunk, 16384, SECTIONS_FORMAT);
+      return callOpenAI(buildFormatSystemPrompt(context, partInfo, language), chunk, 16384, SECTIONS_FORMAT);
     })
   );
 

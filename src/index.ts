@@ -25,8 +25,9 @@ async function processEpisode(episode: Episode, podcastName: string, sourceLangu
 
   // 2. テキスト整形（話者分離・セクション分け）- 元の言語で処理
   console.log('Formatting transcript...');
-  const formatted = await formatTranscript(rawTranscript, sourceLanguage);
-  console.log(`Formatting complete: ${formatted.sections.length} sections`);
+  const formatted = await formatTranscript(rawTranscript, { podcastName, title: episode.title }, sourceLanguage);
+  // 整形で発言が省略されていないか、ログで確認できるようにする
+  console.log(`Formatting complete: ${formatted.sections.length} sections, ${rawTranscript.length} -> ${formatted.fullText.length} characters`);
 
   // 3. サマリ生成 - 元の言語で処理
   console.log('Generating summaries...');
